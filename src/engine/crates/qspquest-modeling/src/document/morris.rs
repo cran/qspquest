@@ -122,6 +122,11 @@ impl CompiledDocument {
     }
 
     fn prepare_morris(self: &Arc<Self>, request: &MorrisRequest) -> Result<PreparedMorris, Error> {
+        if !self.root_events.is_empty() && request.scan.run.regimen.observations.is_none() {
+            return Err(invalid(
+                "Morris with root events requires explicit regimen observations",
+            ));
+        }
         let d = request.ranges.len();
         let count = request.scan.points.len();
         if d == 0
@@ -131,7 +136,7 @@ impl CompiledDocument {
             || count > 25
             || request.num_levels < 4
             || request.num_levels > 100
-            || request.num_levels % 2 != 0
+            || !request.num_levels.is_multiple_of(2)
         {
             return Err(invalid("Morris requires 1..11 parameters, 2..12 trajectories, at most 25 points and an even 4..100-level grid"));
         }

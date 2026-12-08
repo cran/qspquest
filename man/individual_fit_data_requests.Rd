@@ -1,17 +1,18 @@
-\name{fit_data_requests}
-\alias{fit_data_requests}
-\alias{fit_data}
+\name{individual_fit_data_requests}
+\alias{individual_fit_data_requests}
+\alias{fit_individual_data}
 \title{Prepare and Fit Gaussian Observation Datasets}
 \description{Map measurement records to explicit model outputs, units and fixed
 Gaussian error models, then fit subjects independently or pool selected parameters.}
 \usage{
-fit_data_requests(dataset, template, endpoints, mode = c("individual", "pooled"))
-fit_data(model, dataset)
+individual_fit_data_requests(dataset, template, endpoints,
+                             mode = c("individual", "pooled"))
+fit_individual_data(model, dataset)
 }
 \arguments{
 \item{dataset}{For preparation, a \code{qspquest_dataset} from
 \code{nonmem_requests}. For execution, a \code{qspquest_fit_dataset} from
-\code{fit_data_requests}.}
+\code{individual_fit_data_requests}.}
 \item{template}{An individual \code{qspquest.fit/v0.1} request list or JSON
 string supplying bounds, optimizer controls, priors and a sensitivity selection.
 Its objective observations and simulation run must be empty; the dataset supplies them.}
@@ -66,8 +67,8 @@ template <- list(schema = "qspquest.fit/v0.1", problem = list(
     max_evaluations = 400L, max_iterations = 100L, gradient_tolerance = 1e-5)))
 endpoints <- list("2" = list(output = "cp", value_unit = "mg/L",
   error = list(additive_sd = q(0.1, "mg/L"), proportional_sd = 0)))
-prepared <- fit_data_requests(dataset, template, endpoints, mode = "pooled")
-fitted <- fit_data(model, prepared)
+prepared <- individual_fit_data_requests(dataset, template, endpoints, mode = "pooled")
+fitted <- fit_individual_data(model, prepared)
 stopifnot(fitted$results[[1]]$fit$status == "converged")
 fitted$results[[1]]$fit$parameters
 head(prepared$mapping)

@@ -8,6 +8,8 @@ use qspquest_core::{
     identity::canonical_hash,
 };
 
+type RunObserver<'a> = &'a mut dyn FnMut(&PreparedRun) -> Result<(), Error>;
+
 struct PreparedScalarFit {
     lower: f64,
     upper: f64,
@@ -250,7 +252,7 @@ impl CompiledDocument {
     fn prepare_scalar_fit_observed(
         self: &Arc<Self>,
         request: &ScalarGaussianFitRequest,
-        mut observer: Option<&mut dyn FnMut(&PreparedRun) -> Result<(), Error>>,
+        mut observer: Option<RunObserver<'_>>,
     ) -> Result<PreparedScalarFit, Error> {
         if request.max_iterations == 0
             || request.max_iterations > 1000
@@ -385,6 +387,12 @@ impl CompiledDocument {
             data.push((output, observation.row, value, sd));
         }
 
+        if !self.root_events.is_empty() && request.run.regimen.observations.is_none() {
+            return Err(scalar_error_at(
+                invalid("scalar fitting with root events requires explicit regimen observations"),
+                "/run/regimen/observations",
+            ));
+        }
         let prepared = self
             .prepare_selected(&request.run, None)
             .map_err(|error| scalar_error_at(error, "/run"))?;

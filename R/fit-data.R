@@ -1,5 +1,5 @@
 # DV records are explicitly mapped to model readouts through observation CMT.
-fit_data_requests <- function(dataset, template, endpoints, mode = c("individual", "pooled")) {
+individual_fit_data_requests <- function(dataset, template, endpoints, mode = c("individual", "pooled")) {
   mode <- match.arg(mode)
   fail <- function(message) stop(message, call. = FALSE)
   if (!inherits(dataset, "qspquest_dataset") || !length(dataset$subjects))
@@ -25,19 +25,21 @@ fit_data_requests <- function(dataset, template, endpoints, mode = c("individual
     if (!is.list(endpoint$error)) fail("endpoint error must be an explicit Gaussian error model")
   }
   source <- dataset$source
-  if (!is.numeric(source$DV) || is.null(source$CMT)) fail("fitting requires numeric DV and observation CMT")
+  dv <- source[["DV"]]
+  cmt <- source[["CMT"]]
+  if (!is.numeric(dv) || is.null(cmt)) fail("fitting requires numeric DV and observation CMT")
   mappings <- list()
   objectives <- lapply(seq_along(dataset$subjects), function(index) {
     subject <- dataset$subjects[[index]]; rows <- subject$observation_rows
-    if (any(!is.finite(source$DV[rows]))) fail("all included DV values must be finite; use MDV to omit missing observations")
-    cmts <- as.character(source$CMT[rows])
+    if (any(!is.finite(dv[rows]))) fail("all included DV values must be finite; use MDV to omit missing observations")
+    cmts <- as.character(cmt[rows])
     if (anyNA(cmts) || any(!cmts %in% names(endpoints))) fail("every observation CMT needs an endpoint mapping")
     objective <- base$objective
     objective$simulation$run <- subject$request
     objective$observations <- lapply(seq_along(rows), function(i) {
       endpoint <- endpoints[[cmts[i]]]
       list(row = i - 1L, output = endpoint$output,
-        value = list(value = source$DV[rows[i]], unit = endpoint$value_unit), error = endpoint$error)
+        value = list(value = dv[rows[i]], unit = endpoint$value_unit), error = endpoint$error)
     })
     mappings[[index]] <<- data.frame(ID = subject$id, SOURCE_ROW = rows,
       RESULT_ROW = seq_along(rows) - 1L,
@@ -62,9 +64,9 @@ fit_data_requests <- function(dataset, template, endpoints, mode = c("individual
     class = "qspquest_fit_dataset")
 }
 
-fit_data <- function(model, dataset) {
+fit_individual_data <- function(model, dataset) {
   if (!inherits(dataset, "qspquest_fit_dataset"))
-    stop("dataset must come from fit_data_requests", call. = FALSE)
+    stop("dataset must come from individual_fit_data_requests", call. = FALSE)
   results <- lapply(dataset$requests, function(request) fit_model(model, request))
   list(mode = dataset$mode, results = results, mapping = dataset$mapping,
        subject_ids = dataset$subject_ids, source = dataset$source,
@@ -76,7 +78,7 @@ fit_data <- function(model, dataset) {
 fit_parameter_data_frame <- function(fitted) {
   if (!is.list(fitted) || is.null(fitted$mode) || is.null(fitted$results) ||
       !fitted$mode %in% c("individual", "pooled"))
-    stop("fitted must be a result from fit_data", call. = FALSE)
+    stop("fitted must be a result from fit_individual_data", call. = FALSE)
   if (fitted$mode == "individual" &&
       length(fitted$results) != length(fitted$subject_ids))
     stop("individual result count differs from subject count", call. = FALSE)
@@ -103,6 +105,19 @@ fit_parameter_data_frame <- function(fitted) {
   frame
 }
 
+.fit_residuals <- function(dv, dv_unit, pred, pred_unit) {
+  mixed <- which(dv_unit != pred_unit)
+  pairs <- unique(data.frame(from = dv_unit[mixed], to = pred_unit[mixed]))
+  for (i in seq_len(nrow(pairs))) {
+    from <- pairs$from[i]
+    to <- pairs$to[i]
+    rows <- mixed[dv_unit[mixed] == from & pred_unit[mixed] == to]
+    dv[rows] <- .Call(wrap__qspquest_convert_quantities, dv[rows], from, to)
+  }
+  dv[is.na(dv_unit) | is.na(pred_unit)] <- NA_real_
+  dv - pred
+}
+
 # Replay final parameter estimates only when requested. This avoids adding
 # simulator work to every fit, while preserving row-level source provenance.
 fit_observation_data_frame <- function(model, fitted) {
@@ -110,7 +125,7 @@ fit_observation_data_frame <- function(model, fitted) {
       is.null(fitted$mode) || !fitted$mode %in% c("individual", "pooled") ||
       is.null(fitted$requests) || is.null(fitted$mapping) ||
       is.null(fitted$subject_ids) || is.null(fitted$source))
-    stop("model and fitted must come from compile_model and fit_data", call. = FALSE)
+    stop("model and fitted must come from compile_model and fit_individual_data", call. = FALSE)
   if ((fitted$mode == "individual" && length(fitted$results) != length(fitted$subject_ids)) ||
       (fitted$mode == "pooled" && length(fitted$results) != 1L))
     stop("fit result count differs from fit mode", call. = FALSE)
@@ -145,8 +160,8 @@ fit_observation_data_frame <- function(model, fitted) {
     }, numeric(1))
     pred_unit <- vapply(output_index, function(i) simulation$outputs[[i]]$unit, character(1))
     dv_unit <- vapply(objective$observations, function(o) o$value$unit, character(1))
-    dv <- as.double(fitted$source$DV[mapping$SOURCE_ROW])
-    residual <- ifelse(pred_unit == dv_unit, dv - pred, NA_real_)
+    dv <- as.double(fitted$source[["DV"]][mapping$SOURCE_ROW])
+    residual <- .fit_residuals(dv, dv_unit, pred, pred_unit)
     data.frame(ID = mapping$ID, SOURCE_ROW = mapping$SOURCE_ROW,
       RESULT_ROW = mapping$RESULT_ROW, TIME = as.double(unlist(simulation$times))[result_row],
       SIDE = as.character(unlist(simulation$sides))[result_row],

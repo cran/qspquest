@@ -1,5 +1,6 @@
 //! Pharmacology execution engine. Native simulation and bounded fitting API.
-pub mod capabilities;
+pub mod analysis;
+mod capabilities;
 pub mod compile;
 pub mod discrete_fit;
 pub mod document;
@@ -20,6 +21,10 @@ use std::cell::{Cell, RefCell};
 /// Diffsol package and source: an exact Git revision in QSPQuest builds, or
 /// the crates.io release selected by the consuming workspace.
 pub(crate) const DIFFSOL_BACKEND_VERSION: &str = env!("QSPQUEST_DIFFSOL_BACKEND");
+
+/// SHA-256 of the engine source inputs, computed by `build.rs` for this build.
+/// Run identities report the same value as `compiler_source_sha256`.
+pub const COMPILER_SOURCE_SHA256: &str = env!("QSPQUEST_SOURCE_SHA256");
 
 /// Constant-coefficient interval propagation used by the common event driver.
 /// The driver retains ownership of event ordering, observations and budgets.
@@ -44,6 +49,39 @@ pub trait Model {
         None
     }
 
+    // Root-enabled models supply one continuous guard per active declaration.
+    fn root_count(&self) -> usize {
+        0
+    }
+    /// Crossing direction that fires the guard at `index`.
+    fn root_direction(&self, _index: usize) -> qspquest_core::model::RootDirection {
+        qspquest_core::model::RootDirection::Either
+    }
+    fn root_values(
+        &self,
+        _time: f64,
+        _state: &[f64],
+        _fired: &[bool],
+        _values: &mut [f64],
+    ) -> Result<(), Error> {
+        Err(Error::new(
+            ErrorCode::Unsupported,
+            "model has no root guards",
+        ))
+    }
+    /// Returns the reset target when the intervention overwrites a state.
+    fn trigger_root(
+        &self,
+        _index: usize,
+        _time: f64,
+        _state: &mut [f64],
+    ) -> Result<Option<usize>, Error> {
+        Err(Error::new(
+            ErrorCode::Unsupported,
+            "model has no root interventions",
+        ))
+    }
+
     fn check_delivery(&self, _event: &Event) -> Result<(), Error> {
         Ok(())
     }
@@ -66,6 +104,18 @@ pub trait Model {
     /// updates. This deliberately excludes Newton iterates and rejected steps.
     fn check_state(&self, _time: f64, _state: &[f64]) -> Result<(), Error> {
         Ok(())
+    }
+    /// Validate a state that numerical integration produced or carried forward.
+    /// `absolute_tolerances` holds the per-state absolute tolerance of the solve.
+    /// A model may accept bound violations no larger than that tolerance; values
+    /// are never altered. The default applies the strict `check_state`.
+    fn check_integrated_state(
+        &self,
+        time: f64,
+        state: &[f64],
+        _absolute_tolerances: &[f64],
+    ) -> Result<(), Error> {
+        self.check_state(time, state)
     }
 
     fn dose_scale(&self, state: usize) -> Option<f64>;
@@ -125,6 +175,54 @@ pub trait Model {
         v: &[f64],
         out: &mut [f64],
     ) -> Result<(), Error>;
+}
+
+/// Invariant slack permits zero for strict discrete updates.
+pub(crate) fn validate_invariant_tolerances(
+    tolerances: &[f64],
+    state_count: usize,
+) -> Result<(), Error> {
+    if tolerances.len() != state_count
+        || tolerances
+            .iter()
+            .any(|value| !value.is_finite() || *value < 0.0)
+    {
+        return Err(Error::new(
+            ErrorCode::InvalidInput,
+            "invariant tolerances must be finite, nonnegative and match every state",
+        ));
+    }
+    Ok(())
+}
+
+fn check_after_reset(
+    model: &impl Model,
+    time: f64,
+    state: &[f64],
+    tolerances: &[f64],
+    target: usize,
+) -> Result<(), Error> {
+    // Validate the reset value strictly. Retain integration slack for other states.
+    let mut tolerances = tolerances.to_vec();
+    if let Some(tolerance) = tolerances.get_mut(target) {
+        *tolerance = 0.0;
+    }
+    model.check_integrated_state(time, state, &tolerances)
+}
+
+const ROOTS_SEPARATED: &str = "root guards must cross continuously and be separated in time";
+
+/// A root located inside an accepted step, with every guard at the step's two ends.
+struct LocatedRoot {
+    elapsed: f64,
+    time: f64,
+    root: usize,
+    before: Vec<f64>,
+    after: Vec<f64>,
+}
+
+fn crosses_zero(before: f64, after: f64) -> bool {
+    before == 0.0 || after == 0.0 || before.is_sign_positive() != after.is_sign_positive()
 }
 
 fn sorted_unique(values: &mut Vec<f64>) {
@@ -308,31 +406,25 @@ pub(crate) fn simulate_with_solver<M: Model>(
     )
 }
 
-/// Require bounded convergence of sampled states with the same DiffSol method.
-/// Local tolerances are refined within each event interval, sharing the supplied
-/// callback budget. This is convergence checking, not a universal global bound.
-pub fn simulate_with_sampled_accuracy<M: Model>(
-    model: &M,
-    protocol: &Protocol,
-    budgets: Budgets,
-    absolute_tolerances: Option<&[f64]>,
-    solver_choice: Solver,
-) -> Result<Vec<Sample>, Error> {
-    simulate_with_solver_accuracy(
-        model,
-        protocol,
-        budgets,
-        absolute_tolerances,
-        solver_choice,
-        true,
-    )
-}
-
 /// Validate that a requested numerical method is available in the upstream backend.
 pub fn validate_solver(solver: Solver) -> Result<(), Error> {
     if matches!(solver, Solver::DiffsolRosenbrock23 | Solver::DiffsolRodas5p) {
         return Err(Error::new(ErrorCode::Unsupported,
             "diffsol_rosenbrock23 and diffsol_rodas5p are unavailable with upstream Diffsol; use diffsol_bdf or diffsol_esdirk34"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_root_solver(
+    count: usize,
+    solver: Solver,
+    sampled_accuracy: bool,
+) -> Result<(), Error> {
+    if count > 0 && (!matches!(solver, Solver::DiffsolBdf) || sampled_accuracy) {
+        return Err(Error::new(
+            ErrorCode::Unsupported,
+            "root events require diffsol_bdf with local error control",
+        ));
     }
     Ok(())
 }
@@ -346,11 +438,9 @@ pub(crate) fn simulate_with_solver_accuracy<M: Model>(
     sampled_accuracy: bool,
 ) -> Result<Vec<Sample>, Error> {
     validate_solver(solver_choice)?;
+    validate_root_solver(model.root_count(), solver_choice, sampled_accuracy)?;
     let pattern = model.jacobian_sparsity();
-    if pattern
-        .as_ref()
-        .is_some_and(|p| p.iter().any(|&(r, c)| r >= 63 || c >= 63))
-    {
+    if pattern.is_some() && model.initial().len() >= 64 {
         simulate_matrix::<M, diffsol::FaerSparseMat<f64>, diffsol::FaerSparseLU<f64>>(
             model,
             protocol,
@@ -382,6 +472,7 @@ fn prepare_simulation<M: Model>(
         .events
         .len()
         .checked_add(model.discontinuities().len())
+        .and_then(|count| count.checked_add(model.root_count()))
         .ok_or_else(|| Error::new(ErrorCode::WorkBudget, "event count overflow"))?;
     if event_count > budgets.events {
         return Err(Error::new(
@@ -442,6 +533,13 @@ where
     let n = state.len();
     let scalar = [protocol.atol];
     let tolerances = absolute_tolerances.unwrap_or(&scalar);
+    // Use the solve's per-state absolute tolerances as invariant slack;
+    // this does not establish a bound on the trajectory's global error.
+    let invariant_tolerances = if tolerances.len() == n {
+        tolerances.to_vec()
+    } else {
+        vec![protocol.atol; n]
+    };
     let callbacks = Cell::new(0u64);
     let first_error = RefCell::new(None::<Error>);
     let guarded =
@@ -478,12 +576,83 @@ where
             .clone()
             .unwrap_or_else(|| Error::new(ErrorCode::Solver, error.to_string()))
     };
-    let (boundaries, samples) = simulation_schedule(model, protocol);
+    let (mut boundaries, samples) = simulation_schedule(model, protocol);
     let mut output = Vec::new();
     let mut stopped_infusions = std::collections::BTreeSet::new();
-    for (index, &t) in boundaries.iter().enumerate() {
-        model.check_state(t, &state)?;
-        if protocol.has_event(t) || model.discontinuities().contains(&t) {
+    let mut fired = vec![false; model.root_count()];
+    let mut pending_root = None;
+    let mut next = 0;
+    while next < boundaries.len() {
+        let t = boundaries[next];
+        next += 1;
+        let root_event = pending_root.take();
+        model.check_integrated_state(t, &state, &invariant_tolerances)?;
+        // Later boundaries start at the left limit, before their covariate
+        // step. The first boundary starts with its initial bindings.
+        let guard_snapshot = |state: &[f64], fired: &[bool]| -> Result<Option<Vec<f64>>, Error> {
+            if fired.iter().all(|done| *done) {
+                return Ok(None);
+            }
+            let mut values = vec![0.0; fired.len()];
+            guarded(t, &mut values, &|out| {
+                model.root_values(t, state, fired, out)
+            });
+            match first_error.borrow().clone() {
+                Some(error) => Err(error),
+                None => Ok(Some(values)),
+            }
+        };
+        let first_boundary = next == 1;
+        let mut guards_before = if first_boundary {
+            None
+        } else {
+            guard_snapshot(&state, &fired)?
+        };
+        let mut record_crossing =
+            |state: &[f64], fired: &[bool], queued: &mut Option<usize>| -> Result<(), Error> {
+                let Some(after) = guard_snapshot(state, fired)? else {
+                    return Ok(());
+                };
+                let Some(before) = guards_before.as_mut() else {
+                    guards_before = Some(after);
+                    return Ok(());
+                };
+                for (index, (previous, current)) in before.iter_mut().zip(after).enumerate() {
+                    if fired[index] || root_event == Some(index) || current == 0.0 {
+                        continue;
+                    }
+                    // An intermediate action can land exactly on the threshold.
+                    // Keep the last strict side until a later action leaves it.
+                    if *previous != 0.0
+                        && previous.is_sign_positive() != current.is_sign_positive()
+                        && model.root_direction(index).matches(*previous, current)
+                    {
+                        if queued.is_some_and(|other| other != index) {
+                            let mut error = Error::new(
+                                ErrorCode::Unsupported,
+                                "two root guards cross at once from the same boundary changes; \
+                                 separate their thresholds or the scheduled events",
+                            );
+                            error.time = Some(t);
+                            return Err(error);
+                        }
+                        *queued = Some(index);
+                    }
+                    *previous = current;
+                }
+                Ok(())
+            };
+        let apply_root = |root, state: &mut [f64], fired: &mut [bool]| -> Result<(), Error> {
+            if let Some(target) = model.trigger_root(root, t, state)? {
+                check_after_reset(model, t, state, &invariant_tolerances, target)?;
+            } else {
+                model.check_integrated_state(t, state, &invariant_tolerances)?;
+            }
+            fired[root] = true;
+            Ok(())
+        };
+        let mut queued_root = None;
+        if root_event.is_some() || protocol.has_event(t) || model.discontinuities().contains(&t) {
             output.push(Sample {
                 time: t,
                 side: "pre".into(),
@@ -491,6 +660,7 @@ where
             });
         }
         model.enter_boundary(t)?;
+        record_crossing(&state, &fired, &mut queued_root)?;
         let mut resets: Vec<_> = protocol
             .events
             .iter()
@@ -508,7 +678,8 @@ where
         resets.sort_by_key(|(order, ..)| *order);
         for (_, target, value, active_inputs) in resets {
             model.apply_reset(t, target, value, &mut state)?;
-            model.check_state(t, &state)?;
+            check_after_reset(model, t, &state, &invariant_tolerances, target)?;
+            record_crossing(&state, &fired, &mut queued_root)?;
             if active_inputs == qspquest_core::ActiveInputs::StopTarget {
                 for (id, event) in protocol.events.iter().enumerate() {
                     if matches!(event,Event::Infusion{time,target:input_target,duration,..} if *input_target==target&&*time<t&&t<*time+*duration)
@@ -517,6 +688,10 @@ where
                     }
                 }
             }
+        }
+        if let Some(root) = root_event {
+            apply_root(root, &mut state, &mut fired)?;
+            record_crossing(&state, &fired, &mut queued_root)?;
         }
         for e in &protocol.events {
             if let Event::Bolus {
@@ -527,22 +702,29 @@ where
             {
                 if *time == t {
                     model.apply_bolus(t, *target, *amount, &mut state)?;
-                    model.check_state(t, &state)?;
+                    model.check_integrated_state(t, &state, &invariant_tolerances)?;
+                    record_crossing(&state, &fired, &mut queued_root)?;
                 }
             }
         }
         if state.iter().any(|x| !x.is_finite()) {
             return Err("combined bolus overflow".into());
         }
+        // A crossing stays queued through later scheduled actions. A root
+        // action can queue another guard after its own state change.
+        while let Some(root) = queued_root.take() {
+            apply_root(root, &mut state, &mut fired)?;
+            record_crossing(&state, &fired, &mut queued_root)?;
+        }
         output.push(Sample {
             time: t,
             side: "post".into(),
             values: state.clone(),
         });
-        if index + 1 == boundaries.len() {
+        if next == boundaries.len() {
             break;
         }
-        let end = boundaries[index + 1];
+        let end = boundaries[next];
         let mut rates = vec![0.0; n];
         for (id, e) in protocol.events.iter().enumerate() {
             if stopped_infusions.contains(&id) {
@@ -569,7 +751,10 @@ where
             .filter(|x| *x > t && *x < end)
             .collect();
         eval.push(end);
-        if let Some(propagator) = model.interval_propagator() {
+        if let Some(propagator) = model
+            .interval_propagator()
+            .filter(|_| model.root_count() == 0)
+        {
             // Every sample is evaluated from the same interval origin; adding
             // observations must not alter subsequent trajectory values.
             let initial = state.clone();
@@ -621,7 +806,26 @@ where
                 "invalid interval duration",
             ));
         }
-        let equations = solver_equations::Equations::<Mat, _, _>::new(
+        let monitor = fired.iter().any(|done| !done);
+        if monitor {
+            let mut start_values = vec![0.0; fired.len()];
+            guarded(t, &mut start_values, &|out| {
+                model.root_values(t, &state, &fired, out)
+            });
+            if let Some(error) = first_error.borrow().clone() {
+                return Err(error);
+            }
+            if start_values.contains(&0.0) {
+                let mut error = Error::new(
+                    ErrorCode::Unsupported,
+                    "root guard is zero at an interval start; choose a strict starting side",
+                );
+                error.time = Some(t);
+                return Err(error);
+            }
+        }
+        let mut located_root = None;
+        let equations = solver_equations::Equations::<Mat, _, _, _>::new(
             initial,
             model.jacobian_sparsity(),
             |x: &[f64], elapsed: f64, y: &mut [f64]| {
@@ -632,6 +836,10 @@ where
                 let time = t + elapsed;
                 guarded(time, y, &|out| model.jac_mul(time, x, &rates, v, out))
             },
+            monitor.then_some((fired.len(), |x: &[f64], elapsed: f64, y: &mut [f64]| {
+                let time = t + elapsed;
+                guarded(time, y, &|out| model.root_values(time, x, &fired, out))
+            })),
         )
         .map_err(&solver_error)?;
         let mut problem = OdeBuilder::<Mat>::new()
@@ -677,7 +885,7 @@ where
                 while column < eval.len() {
                     let previous_time = solver.state().t;
                     let step_result = solver.step();
-                    step_result.map_err(|source| {
+                    let reached_reason = step_result.map_err(|source| {
                         let mut error = first_error.borrow().clone()
                             .unwrap_or_else(|| solver_error(source));
                         if error.time.is_none() {
@@ -689,7 +897,54 @@ where
                         return Err(error);
                     }
                     let reached = solver.state().t;
-                    model.check_state(t + reached, &solver.state().y.clone_as_vec())?;
+                    let located = if let diffsol::OdeSolverStopReason::RootFound(elapsed, root) = reached_reason {
+                        let time = if elapsed == interval_duration { end } else { t + elapsed };
+                        if !time.is_finite() || time <= t || time > end || fired.get(root) != Some(&false) {
+                            return Err(Error::new(ErrorCode::Solver, "invalid root location or repeated event"));
+                        }
+                        // Guard values at both ends of the accepted step bracket the crossing.
+                        let left_state = solver.interpolate(previous_time)
+                            .map_err(&solver_error)?.clone_as_vec();
+                        let right_state = solver.state().y.clone_as_vec();
+                        let mut before = vec![0.0; fired.len()];
+                        let mut after = vec![0.0; fired.len()];
+                        guarded(t + previous_time, &mut before, &|out| {
+                            model.root_values(t + previous_time, &left_state, &fired, out)
+                        });
+                        guarded(t + reached, &mut after, &|out| {
+                            model.root_values(t + reached, &right_state, &fired, out)
+                        });
+                        if let Some(error) = first_error.borrow().clone() {
+                            return Err(error);
+                        }
+                        if model.root_direction(root).matches(before[root], after[root]) {
+                            Some(LocatedRoot { elapsed, time, root, before, after })
+                        } else {
+                            // A crossing against the declared direction leaves the guard armed and
+                            // integration continues from the step end. No other guard may cross in
+                            // this step, because the solver resumes its search from the step end.
+                            let crosses = (0..fired.len()).any(|index| {
+                                index != root && !fired[index] && crosses_zero(before[index], after[index])
+                            });
+                            if crosses {
+                                let mut error = Error::new(ErrorCode::Unsupported, ROOTS_SEPARATED);
+                                error.time = Some(time);
+                                return Err(error);
+                            }
+                            model.check_integrated_state(t + reached, &right_state, &invariant_tolerances)?;
+                            // Marking the state modified restarts the solver's root bracket at the
+                            // step end; the stop time is restored by the solver's next step.
+                            let _ = solver.state_mut();
+                            None
+                        }
+                    } else {
+                        model.check_integrated_state(
+                            t + reached,
+                            &solver.state().y.clone_as_vec(),
+                            &invariant_tolerances,
+                        )?;
+                        None
+                    };
                     if !reached.is_finite() || reached <= previous_time {
                         let mut error = Error::new(
                             ErrorCode::Solver,
@@ -698,13 +953,14 @@ where
                         error.time = Some(t + previous_time);
                         return Err(error);
                     }
-                    while column < eval.len() && eval[column] - t <= reached {
+                    while column < eval.len() && eval[column] - t <= reached
+                        && located.as_ref().is_none_or(|root| eval[column] < root.time) {
                         let time = eval[column];
                         let values = solver
                             .interpolate(time - t)
                             .map_err(&solver_error)?
                             .clone_as_vec();
-                        model.check_state(time, &values)?;
+                        model.check_integrated_state(time, &values, &invariant_tolerances)?;
                         column += 1;
                         if values.iter().any(|x| !x.is_finite()) {
                             return Err("nonfinite solve".into());
@@ -719,6 +975,34 @@ where
                             });
                         }
                     }
+                    if let Some(LocatedRoot { elapsed, time, root, before, after }) = located {
+                        state = solver.interpolate(elapsed).map_err(&solver_error)?.clone_as_vec();
+                        model.check_integrated_state(time, &state, &invariant_tolerances)?;
+                        let mut values = vec![0.0; fired.len()];
+                        guarded(time, &mut values, &|out| model.root_values(time, &state, &fired, out));
+                        if let Some(error) = first_error.borrow().clone() {
+                            return Err(error);
+                        }
+                        // Acceptance is relative to each guard's change over the step, so it does
+                        // not depend on the readout's unit or the threshold's magnitude. It widens
+                        // to the root finder's time tolerance for small steps late in long intervals.
+                        let span = reached - previous_time;
+                        let time_tolerance = 100.0 * f64::EPSILON * (reached.abs() + span);
+                        let relative = 1e-6_f64.max(4.0 * time_tolerance / span);
+                        let resolved = |index: usize| {
+                            values[index].abs() <= relative * before[index].abs().max(after[index].abs())
+                        };
+                        let overlapping = (0..fired.len()).any(|index| {
+                            index != root && !fired[index] && crosses_zero(before[index], after[index]) && resolved(index)
+                        });
+                        if !resolved(root) || overlapping {
+                            let mut error = Error::new(ErrorCode::Unsupported, ROOTS_SEPARATED);
+                            error.time = Some(time);
+                            return Err(error);
+                        }
+                        located_root = Some((time, root));
+                        break;
+                    }
                 }
             }};
         }
@@ -730,6 +1014,7 @@ where
         let output_start = output.len();
         let mut solve_interval = |factor| {
             state.clone_from(&interval_initial);
+            located_root = None;
             output.truncate(output_start);
             problem.rtol = protocol.rtol * factor;
             problem.atol = original_atol.clone();
@@ -797,6 +1082,12 @@ where
             )?;
         } else {
             solve_interval(1.0)?;
+        }
+        if let Some((time, root)) = located_root {
+            if time < end {
+                boundaries.insert(next, time);
+            }
+            pending_root = Some(root);
         }
     }
     Ok(output)

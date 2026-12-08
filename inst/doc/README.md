@@ -1,28 +1,37 @@
 # First QSPQuest calculation in R
 
 This tutorial simulates first-order decay with explicit units and fits synthetic
-count data. It uses no network service or model-library download.
+count data. It uses no network service or model-library download. For a dose,
+CSV-based fit and observed-versus-predicted plot, open the HTML tutorial installed
+with the package using
+`RShowDoc("dose-simulation-and-fitting", type = "html", package = "qspquest")`.
 
-This source package supports Linux and macOS. Install R, its compatible C
-compiler, Cargo and rustc 1.89 or newer. The source
-archive includes the locked Rust dependencies; installation compiles them with
-at most two jobs and requires no network access once `jsonlite` 2.0.0 or newer
-is installed. Older versions can round numeric request values.
+This source package supports Linux and macOS. For source installation, install
+R, its compatible C compiler, Cargo and rustc 1.89 or newer. The offline CRAN
+archive bundles the locked Rust dependencies and compiles them with at most two
+jobs. Install `jsonlite` 2.0.0 or newer to preserve numeric request precision.
+
+If you need to install this version, run the following from the directory
+containing `qspquest_0.1.2.tar.gz`.
 
 ```r
-install.packages("qspquest")
-# Or, from a downloaded source archive:
-# install.packages("jsonlite")
-# install.packages("qspquest_0.1.0.tar.gz", repos = NULL, type = "source")
+install.packages("jsonlite", repos = "https://cloud.r-project.org")
+install.packages("qspquest_0.1.2.tar.gz", repos = NULL, type = "source")
+```
+
+With QSPQuest 0.1.2 installed, run:
+
+```r
 library(qspquest)
-source(system.file("doc", "quickstart.R", package = "qspquest"))
+source(system.file("doc", "quickstart.R", package = "qspquest", mustWork = TRUE))
 ```
 
 The complete runnable example is installed as `doc/quickstart.R`. It prints four
 rows at 0, 6, 12 and 24 hours, starting at 6 mg and ending at approximately
 0.5443077 mg. The analytical trajectory check must pass. Its second calculation
 returns converged Gamma-Poisson shape and rate estimates, with rate at its 100 h
-upper bound. Bounds matter; these are point estimates, without confidence limits.
+upper bound. Check the bounds before interpreting the estimates; these are point
+estimates without confidence limits.
 
 For a bounded individual fit with profiled proportional residual error:
 
@@ -39,7 +48,7 @@ fit$residual_scales
 
 The fitted `theta` is approximately 2.5 mg/L. The two proportional residual
 scales are approximately 0.08944272 and 0.14422205. See `help("compile_model")`,
-`help("fit_data_requests")` and `help("population_fit_data_requests")` for input
+`help("individual_fit_data_requests")` and `help("population_fit_data_requests")` for input
 contracts and limitations. Use R lists for arrays and explicit value/unit pairs
 for quantities. Check every fit status before interpreting estimates; a returned
 result can be a nonconverged diagnostic. Compiled model pointers belong to the R

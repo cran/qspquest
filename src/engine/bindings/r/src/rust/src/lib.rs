@@ -1,6 +1,7 @@
 use extendr_api::prelude::*;
 type NativeResult<T> = std::result::Result<T, String>;
 use qspquest_core::model::ModelDocument;
+use qspquest_core::units::Unit;
 use qspquest_modeling::document::{sensitivity::CompiledSensitivityDocument, CompiledDocument};
 use std::sync::Arc;
 struct RModel {
@@ -92,4 +93,51 @@ fn qspquest_fit_probit_normal_binomial(request: &str) -> NativeResult<String> {
         .map_err(scientific)?;
     serde_json::to_string(&result).map_err(invalid)
 }
-extendr_module! {mod qspquest; fn qspquest_compile; fn qspquest_execute; fn qspquest_fit_gamma_poisson; fn qspquest_fit_probit_normal_binomial;}
+fn analysis(
+    model: Option<&Arc<CompiledDocument>>,
+    operation: &str,
+    arguments: &str,
+) -> NativeResult<String> {
+    if arguments.len() > 50_000_000 {
+        return Err(invalid("analysis arguments exceed fifty million bytes"));
+    }
+    let arguments: serde_json::Value = serde_json::from_str(arguments).map_err(invalid)?;
+    let result = qspquest_modeling::analysis::execute(
+        model,
+        operation,
+        &arguments,
+        &mut qspquest_modeling::analysis::NoControl,
+    )
+    .map_err(|error| error.to_value().to_string())?;
+    serde_json::to_string(&result).map_err(invalid)
+}
+/// Native analysis of a compiled model; arguments and result are JSON text.
+#[extendr]
+fn qspquest_analysis(
+    model: ExternalPtr<RModel>,
+    operation: &str,
+    arguments: &str,
+) -> NativeResult<String> {
+    analysis(Some(&model.compiled), operation, arguments)
+}
+/// Native analysis of an existing result record.
+#[extendr]
+fn qspquest_analysis_record(operation: &str, arguments: &str) -> NativeResult<String> {
+    analysis(None, operation, arguments)
+}
+#[extendr]
+fn qspquest_convert_quantities(values: Doubles, from: &str, to: &str) -> Doubles {
+    let Ok((source, target)) = Unit::parse(from).and_then(|source| Ok((source, Unit::parse(to)?)))
+    else {
+        return Doubles::new_with_na(values.len());
+    };
+    values
+        .iter()
+        .map(|value| {
+            source
+                .convert(value.0, target)
+                .map_or_else(|_| Rfloat::na(), Rfloat::from)
+        })
+        .collect()
+}
+extendr_module! {mod qspquest; fn qspquest_compile; fn qspquest_execute; fn qspquest_analysis; fn qspquest_analysis_record; fn qspquest_fit_gamma_poisson; fn qspquest_fit_probit_normal_binomial; fn qspquest_convert_quantities;}

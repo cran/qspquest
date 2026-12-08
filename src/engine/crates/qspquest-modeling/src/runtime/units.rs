@@ -40,10 +40,12 @@ pub struct UnitModelDefinition {
     pub bindings: Vec<BindingDefinition>,
     pub states: Vec<UnitStateDefinition>,
 }
+type BindingUnits = Vec<(Unit, Option<(f64, f64)>)>;
+
 #[derive(Debug)]
 pub struct UnitCompiledModel {
     compiled: Arc<CompiledModel>,
-    bindings: Vec<(Unit, Option<(f64, f64)>)>,
+    bindings: BindingUnits,
     pub time_unit: Unit,
     pub state_units: Vec<Unit>,
     pub dose_units: Vec<Option<Unit>>,
@@ -67,18 +69,20 @@ impl UnitCompiledModel {
     pub(crate) fn compile_expanded(definition: &UnitModelDefinition) -> Result<Arc<Self>, Error> {
         Self::compile_mode(definition, true)
     }
-    pub(crate) fn normalized_definition(
+    pub(crate) fn normalized_definition_mode(
         definition: &UnitModelDefinition,
+        expanded: bool,
     ) -> Result<ModelDefinition, Error> {
-        Ok(Self::lower_definition(definition, false)?.0)
+        Ok(Self::lower_definition(definition, expanded)?.0)
     }
+
     fn lower_definition(
         definition: &UnitModelDefinition,
         expanded: bool,
-    ) -> Result<(ModelDefinition, Vec<(Unit, Option<(f64, f64)>)>), Error> {
+    ) -> Result<(ModelDefinition, BindingUnits), Error> {
         definition.time_unit.conversion_to(Unit::parse("s")?)?;
         if definition.states.is_empty()
-            || definition.states.len() > 1024
+            || definition.states.len() > super::MAX_PRIMAL_STATES
             || definition.bindings.len() > 4096
         {
             return Err(invalid("model exceeds supported state/binding bounds"));
@@ -188,7 +192,10 @@ impl UnitCompiledModel {
             bindings,
         ))
     }
-    fn compile_mode(definition: &UnitModelDefinition, expanded: bool) -> Result<Arc<Self>, Error> {
+    pub(crate) fn compile_mode(
+        definition: &UnitModelDefinition,
+        expanded: bool,
+    ) -> Result<Arc<Self>, Error> {
         let (lowered, bindings) = Self::lower_definition(definition, expanded)?;
         let compiled = CompiledModel::compile_internal(&lowered, true)?;
         Ok(Arc::new(Self {

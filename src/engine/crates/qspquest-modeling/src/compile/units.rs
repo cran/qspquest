@@ -12,11 +12,25 @@ fn numeric(kind: Kind, path: &str) -> Result<Dimension, Error> {
         _ => Err(error(ErrorCode::Type, "expected numeric quantity", path)),
     }
 }
+fn describe(kind: Kind) -> String {
+    match kind {
+        Kind::Number(d) => d.describe(),
+        Kind::Boolean => "boolean".into(),
+    }
+}
 fn same(a: Kind, b: Kind, path: &str) -> Result<(), Error> {
     if a == b {
         Ok(())
     } else {
-        Err(error(ErrorCode::Unit, "expression dimensions differ", path))
+        Err(error(
+            ErrorCode::Unit,
+            &format!(
+                "expression dimensions differ: {} versus {}",
+                describe(a),
+                describe(b)
+            ),
+            path,
+        ))
     }
 }
 fn dimensionless(kind: Kind, path: &str) -> Result<(), Error> {
@@ -237,6 +251,15 @@ impl CompileContext {
         same(kind, Kind::Number(output.dimension), "root")?;
         Ok(scaled(expr, 1.0 / output.scale.as_f64()))
     }
+    pub(crate) fn infer(&self, expr: &Expr, expanded: bool) -> Result<Unit, Error> {
+        Program::check_unit_shape(expr, &self.table, if expanded { 16384 } else { 256 })?;
+        let (_, kind) = lower(expr, &self.units, "root")?;
+        Ok(Unit {
+            dimension: numeric(kind, "root")?,
+            scale: qspquest_core::units::Rational::ONE,
+        })
+    }
+
     pub(crate) fn compile(
         &self,
         expr: &Expr,
@@ -250,20 +273,6 @@ impl CompileContext {
 
 /// Infer dimensions with unit scale one in the internal SI basis.
 /// Explicit declared units may instead be selected by the caller.
-pub fn infer(expr: &Expr, symbols: &[(Symbol, Unit)]) -> Result<Unit, Error> {
-    infer_mode(expr, symbols, false)
-}
-pub(crate) fn infer_expanded(expr: &Expr, symbols: &[(Symbol, Unit)]) -> Result<Unit, Error> {
-    infer_mode(expr, symbols, true)
-}
-fn infer_mode(expr: &Expr, symbols: &[(Symbol, Unit)], expanded: bool) -> Result<Unit, Error> {
-    let names: Vec<_> = symbols.iter().map(|(s, _)| s.clone()).collect();
-    let table = SymbolTable::new(&names)?;
-    Program::check_unit_shape(expr, &table, if expanded { 16384 } else { 256 })?;
-    let units = symbols.iter().map(|(s, u)| (s.name.clone(), *u)).collect();
-    let (_, kind) = lower(expr, &units, "root")?;
-    Ok(Unit {
-        dimension: numeric(kind, "root")?,
-        scale: qspquest_core::units::Rational::ONE,
-    })
+pub(crate) fn infer(expr: &Expr, symbols: &[(Symbol, Unit)]) -> Result<Unit, Error> {
+    CompileContext::new(symbols)?.infer(expr, false)
 }

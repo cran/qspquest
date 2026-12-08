@@ -1,6 +1,7 @@
 //! Strict simulation-document compiler. No tenant, registry, solver or job fields.
 /// Maximum serialized JSON model size; request and text limits are separate.
 pub const MODEL_DOCUMENT_BYTE_LIMIT: usize = 4_000_000;
+pub mod adjoint;
 mod definitions;
 mod dose_switches;
 mod dosing_lags;
@@ -9,9 +10,11 @@ mod initial_values;
 mod linear_pk;
 mod morris;
 mod planning;
+mod root_events;
 mod scalar_fit;
 mod scan;
 pub mod sensitivity;
+mod spatial;
 mod steady_state;
 mod switches;
 use crate::{
@@ -29,6 +32,7 @@ use std::{
 pub struct CompiledDocument {
     linear_pk: Option<linear_pk::Binding>,
     model_content_hash: String,
+    spatial_layout: Option<qspquest_core::spatial::SpatialLayout>,
     model_id: String,
     description: String,
     time_unit: String,
@@ -38,6 +42,7 @@ pub struct CompiledDocument {
     individual: Vec<(String, Unit, Program)>,
     individual_unit_names: BTreeMap<String, String>,
     outputs: Vec<Program>,
+    root_events: Vec<root_events::Binding>,
     output_names: Vec<String>,
     output_units: Vec<String>,
     nonnegative_states: Vec<usize>,
@@ -75,12 +80,32 @@ struct StepModel {
 struct PreparedRegimen {
     model: StepModel,
     protocol: crate::Protocol,
+    event_marks: Vec<EventMark>,
     budgets: crate::Budgets,
     absolute_tolerances: Option<Vec<f64>>,
     observations: Option<Vec<qspquest_core::regimen::ObservationPoint>>,
     result_rows: usize,
     observation_indices: Option<Vec<usize>>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EventMarkKind {
+    Reset,
+    Bolus,
+    InfusionStart,
+    InfusionEnd,
+    CovariateChange,
+    Checkpoint,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EventMark {
+    pub kind: EventMarkKind,
+    pub target: usize,
+    pub source: usize,
+    pub occurrence: u32,
+    pub time: f64,
+}
+
 struct PreparedRun {
     bound: BoundDocument,
     regimen: PreparedRegimen,
@@ -101,7 +126,7 @@ impl StepModel {
         let bound = self.binding(index);
         let overrides = self.readout_covariate_overrides(time, side)?;
         if overrides.is_empty() {
-            return bound.outputs_selected(time, state, self.selected_outputs.as_deref());
+            return bound.driver_outputs(time, state, self.selected_outputs.as_deref());
         }
         let mut values = bound.covariate_values.clone();
         values.extend(overrides);
@@ -110,7 +135,7 @@ impl StepModel {
         bound
             .compiled
             .bind_continuing(&bound.parameter_overrides, &values, Some(state))?
-            .outputs_selected(time, state, self.selected_outputs.as_deref())
+            .driver_outputs(time, state, self.selected_outputs.as_deref())
     }
     fn readout_covariate_overrides(
         &self,
@@ -139,6 +164,31 @@ impl StepModel {
     }
 }
 impl Model for StepModel {
+    fn root_count(&self) -> usize {
+        self.base.compiled.root_events.len()
+    }
+    fn root_direction(&self, index: usize) -> RootDirection {
+        self.base.root_event_direction(index)
+    }
+    fn root_values(
+        &self,
+        time: f64,
+        state: &[f64],
+        fired: &[bool],
+        values: &mut [f64],
+    ) -> Result<(), Error> {
+        self.binding(self.active.get())
+            .evaluate_roots(time, state, fired, values)
+    }
+    fn trigger_root(
+        &self,
+        index: usize,
+        time: f64,
+        state: &mut [f64],
+    ) -> Result<Option<usize>, Error> {
+        self.binding(self.active.get())
+            .apply_root_event(index, time, state)
+    }
     fn jacobian_sparsity(&self) -> Option<Vec<(usize, usize)>> {
         self.base.jacobian_sparsity()
     }
@@ -155,6 +205,15 @@ impl Model for StepModel {
     }
     fn check_state(&self, time: f64, state: &[f64]) -> Result<(), Error> {
         self.binding(self.active.get()).check_state(time, state)
+    }
+    fn check_integrated_state(
+        &self,
+        time: f64,
+        state: &[f64],
+        absolute_tolerances: &[f64],
+    ) -> Result<(), Error> {
+        self.binding(self.active.get())
+            .check_integrated_state(time, state, absolute_tolerances)
     }
     fn validate(&self) -> Result<(), Error> {
         self.base.validate()
@@ -252,6 +311,10 @@ impl CompiledDocument {
     }
     pub fn compile(document: &ModelDocument) -> Result<Arc<Self>, Error> {
         crate::capabilities::validate_requirements(&document.requirements)?;
+        root_events::validate_scope(document)?;
+        if let Some(spatial) = &document.spatial {
+            return Self::compile_spatial(document, spatial);
+        }
         if document.linear_pk.is_some() {
             return Self::compile_linear_pk(document);
         }
@@ -632,6 +695,7 @@ impl CompiledDocument {
         }
         let compiled = Arc::new(Self {
             linear_pk: None,
+            spatial_layout: None,
             switches: vec![],
             history: vec![],
             dose_switches: vec![],
@@ -652,6 +716,7 @@ impl CompiledDocument {
                 .iter()
                 .filter_map(|p| p.unit.as_ref().map(|unit| (p.name.clone(), unit.clone())))
                 .collect(),
+            root_events: root_events::compile(document)?,
             outputs,
             output_names: document.outputs.iter().map(|o| o.name.clone()).collect(),
             output_units: document.outputs.iter().map(|o| o.unit.clone()).collect(),
@@ -685,6 +750,12 @@ impl CompiledDocument {
         }
         Ok(compiled)
     }
+    pub fn state_count(&self) -> usize {
+        self.state_count
+    }
+    pub fn spatial_layout(&self) -> Option<&qspquest_core::spatial::SpatialLayout> {
+        self.spatial_layout.as_ref()
+    }
     pub fn model_content_hash(&self) -> &str {
         &self.model_content_hash
     }
@@ -694,6 +765,21 @@ impl CompiledDocument {
     ) -> Result<qspquest_core::run::RunResult, Error> {
         self.execute_selected(request, None)
     }
+    pub(crate) fn execute_with_event_marks(
+        self: &Arc<Self>,
+        request: &qspquest_core::run::RunRequest,
+    ) -> Result<(qspquest_core::run::RunResult, Vec<EventMark>), Error> {
+        if !self.root_events.is_empty() {
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "scheduled-event sensitivities require a model without root events",
+            ));
+        }
+        let mut prepared = self.prepare_selected_mode(request, None, true)?;
+        let marks = std::mem::take(&mut prepared.regimen.event_marks);
+        Ok((self.execute_prepared(request, None, prepared)?, marks))
+    }
+
     /// Evaluate only requested readouts; all dynamics, states and physical checks remain active.
     /// Selection order is retained and included in the scientific request identity.
     pub fn execute_selected(
@@ -826,8 +912,22 @@ impl CompiledDocument {
         request: &qspquest_core::run::RunRequest,
         selected: Option<&[String]>,
     ) -> Result<PreparedRun, Error> {
+        self.prepare_selected_mode(request, selected, false)
+    }
+
+    fn prepare_selected_mode(
+        self: &Arc<Self>,
+        request: &qspquest_core::run::RunRequest,
+        selected: Option<&[String]>,
+        trace_events: bool,
+    ) -> Result<PreparedRun, Error> {
         use qspquest_core::run::Solver;
         crate::validate_solver(request.solver)?;
+        crate::validate_root_solver(
+            self.root_events.len(),
+            request.solver,
+            request.accuracy_control == qspquest_core::run::AccuracyControl::Sampled,
+        )?;
         let indices = selected
             .map(|names| {
                 if names.is_empty() {
@@ -905,8 +1005,13 @@ impl CompiledDocument {
                     .bind(&bound.values)?,
             ),
         };
-        let regimen =
-            bound.prepare_regimen(&regimen, request.budgets, analytic, indices.as_deref())?;
+        let regimen = bound.prepare_regimen_internal(
+            &regimen,
+            request.budgets,
+            analytic,
+            indices.as_deref(),
+            trace_events,
+        )?;
         Ok(PreparedRun {
             bound,
             regimen,
@@ -1152,6 +1257,22 @@ impl CompiledDocument {
         budgets: crate::Budgets,
         periodic: bool,
     ) -> Result<crate::Protocol, Error> {
+        self.lower_protocol(request, budgets, periodic, None)
+    }
+
+    fn lower_protocol(
+        &self,
+        request: &qspquest_core::regimen::Request,
+        budgets: crate::Budgets,
+        periodic: bool,
+        mut marks: Option<&mut Vec<EventMark>>,
+    ) -> Result<crate::Protocol, Error> {
+        if periodic && !self.root_events.is_empty() {
+            return Err(Error::new(
+                ErrorCode::Unsupported,
+                "periodic solving requires a model without root events",
+            ));
+        }
         if request.samples.len() > budgets.output_values {
             return Err(Error::new(
                 ErrorCode::OutputBudget,
@@ -1178,19 +1299,54 @@ impl CompiledDocument {
                     "checkpoints, resets and covariate changes exceed event budget",
                 )
             })?;
-        let expand = if periodic {
-            qspquest_core::regimen::expand_periodic_in_window
+        let mut events = if periodic {
+            qspquest_core::regimen::expand_periodic_in_window(
+                &request.administrations,
+                &self.dose_targets,
+                self.model.time_unit,
+                start,
+                end,
+                remaining,
+            )?
         } else {
-            qspquest_core::regimen::expand_in_window
+            let expanded = qspquest_core::regimen::expand_administrations_in_window(
+                &request.administrations,
+                &self.dose_targets,
+                self.model.time_unit,
+                start,
+                end,
+                remaining,
+            )?;
+            if let Some(marks) = marks.as_deref_mut() {
+                for occurrence in &expanded {
+                    let event = &occurrence.event;
+                    let entry = EventMark {
+                        kind: EventMarkKind::Bolus,
+                        target: event.target(),
+                        source: occurrence.administration_index,
+                        occurrence: occurrence.repetition_index,
+                        time: event.time(),
+                    };
+                    if let qspquest_core::Event::Infusion { time, duration, .. } = event {
+                        marks.push(EventMark {
+                            kind: EventMarkKind::InfusionStart,
+                            ..entry
+                        });
+                        marks.push(EventMark {
+                            kind: EventMarkKind::InfusionEnd,
+                            time: time + duration,
+                            ..entry
+                        });
+                    } else {
+                        marks.push(entry);
+                    }
+                }
+            }
+            expanded
+                .into_iter()
+                .map(|occurrence| occurrence.event)
+                .collect()
         };
-        let mut events = expand(
-            &request.administrations,
-            &self.dose_targets,
-            self.model.time_unit,
-            start,
-            end,
-            remaining,
-        )?;
         for (index, reset) in request.resets.iter().enumerate() {
             let lower = || -> Result<crate::Event, Error> {
                 let target = self
@@ -1209,10 +1365,20 @@ impl CompiledDocument {
                     active_inputs: reset.active_inputs,
                 })
             };
-            events.push(lower().map_err(|mut e| {
+            let event = lower().map_err(|mut e| {
                 e.expression = Some(format!("resets[{index}]"));
                 e
-            })?);
+            })?;
+            if let Some(marks) = marks.as_deref_mut() {
+                marks.push(EventMark {
+                    kind: EventMarkKind::Reset,
+                    target: event.target(),
+                    source: index,
+                    occurrence: 0,
+                    time: event.time(),
+                });
+            }
+            events.push(event);
         }
         let samples = if let Some(points) = &request.observations {
             if points.is_empty() || !request.samples.is_empty() {
@@ -1296,6 +1462,17 @@ impl BoundDocument {
         analytic: Option<crate::linear_pk::LinearPk>,
         selected_outputs: Option<&[usize]>,
     ) -> Result<PreparedRegimen, Error> {
+        self.prepare_regimen_internal(request, budgets, analytic, selected_outputs, false)
+    }
+
+    fn prepare_regimen_internal(
+        &self,
+        request: &qspquest_core::regimen::Request,
+        budgets: crate::Budgets,
+        analytic: Option<crate::linear_pk::LinearPk>,
+        selected_outputs: Option<&[usize]>,
+        trace_events: bool,
+    ) -> Result<PreparedRegimen, Error> {
         let mut covariates = self.covariate_values.clone();
         covariates.extend(request.covariates.clone());
         let lagged =
@@ -1315,7 +1492,13 @@ impl BoundDocument {
             budgets,
         )?;
         let request = &with_dose_switches;
-        let protocol = self.compiled.lower_regimen_protocol(request, budgets)?;
+        let mut event_marks = Vec::new();
+        let protocol = self.compiled.lower_protocol(
+            request,
+            budgets,
+            false,
+            trace_events.then_some(&mut event_marks),
+        )?;
         let mut base = self.compiled.bind_initial_states_internal(
             &self.parameter_overrides,
             &covariates,
@@ -1341,7 +1524,7 @@ impl BoundDocument {
         };
         let continuing_initial = base.initial();
         let mut changes = Vec::with_capacity(request.covariate_changes.len());
-        for change in &request.covariate_changes {
+        for (index, change) in request.covariate_changes.iter().enumerate() {
             let definition = self
                 .compiled
                 .covariates
@@ -1354,6 +1537,15 @@ impl BoundDocument {
             let time = quantity(&change.time)?.in_unit(self.compiled.model.time_unit)?;
             if time < protocol.start || time > protocol.end {
                 return Err(invalid("covariate change outside run window"));
+            }
+            if trace_events {
+                event_marks.push(EventMark {
+                    kind: EventMarkKind::CovariateChange,
+                    target: 0,
+                    source: index,
+                    occurrence: 0,
+                    time,
+                });
             }
             changes.push((time, &change.name, &change.value));
         }
@@ -1388,13 +1580,23 @@ impl BoundDocument {
             bindings.last_mut().expect("binding inserted").scheduled = true;
         }
         let mut boundaries = times.clone();
-        for checkpoint in &request.checkpoints {
+        for (index, checkpoint) in request.checkpoints.iter().enumerate() {
             let time = quantity(checkpoint)?.in_unit(self.compiled.model.time_unit)?;
             if !time.is_finite() || time < protocol.start || time > protocol.end {
                 return Err(invalid("checkpoint outside run window"));
             }
+            if trace_events {
+                event_marks.push(EventMark {
+                    kind: EventMarkKind::Checkpoint,
+                    target: 0,
+                    source: index,
+                    occurrence: 0,
+                    time,
+                });
+            }
             boundaries.push(time);
         }
+        event_marks.sort_by(|left, right| left.time.total_cmp(&right.time));
         boundaries.sort_by(f64::total_cmp);
         boundaries.dedup();
         let predicate_points = self
@@ -1430,9 +1632,9 @@ impl BoundDocument {
         crate::prepare_simulation(&model, &protocol, budgets, absolute_tolerances.as_deref())?;
         let coordinates = crate::simulation_rows(&model, &protocol);
         let output_count = selected_outputs.map_or(self.compiled.outputs.len(), |s| s.len());
+        let driver_row_bound = coordinates.len().saturating_add(2 * model.root_count());
         let stored_values = if let Some(points) = &request.observations {
-            coordinates
-                .len()
+            driver_row_bound
                 .checked_mul(self.compiled.state_count)
                 .and_then(|states| {
                     points
@@ -1444,7 +1646,7 @@ impl BoundDocument {
             self.compiled
                 .state_count
                 .checked_add(output_count)
-                .and_then(|width| coordinates.len().checked_mul(width))
+                .and_then(|width| driver_row_bound.checked_mul(width))
         };
         if stored_values.is_none_or(|count| count > budgets.output_values) {
             return Err(Error::new(
@@ -1496,10 +1698,11 @@ impl BoundDocument {
         let result_rows = request
             .observations
             .as_ref()
-            .map_or(coordinates.len(), Vec::len);
+            .map_or(driver_row_bound, Vec::len);
         Ok(PreparedRegimen {
             model,
             protocol,
+            event_marks,
             budgets,
             absolute_tolerances,
             observations: request.observations.clone(),
@@ -1516,6 +1719,7 @@ impl BoundDocument {
         let PreparedRegimen {
             model,
             protocol,
+            event_marks: _,
             budgets,
             absolute_tolerances,
             observations,
@@ -1541,12 +1745,24 @@ impl BoundDocument {
             .iter()
             .zip(observation_indices.as_ref().expect("prepared observations"))
         {
-            let row = &rows[index];
-            let time = row.time;
             let side = match point.side {
                 qspquest_core::regimen::ObservationSide::Pre => "pre",
                 qspquest_core::regimen::ObservationSide::Post => "post",
             };
+            let row = if model.root_count() == 0 {
+                &rows[index]
+            } else {
+                let time = quantity(&point.time)?.in_unit(self.compiled.model.time_unit)?;
+                let start = rows.partition_point(|row| row.time < time);
+                let at_time = &rows[start..];
+                at_time
+                    .iter()
+                    .take_while(|row| row.time == time)
+                    .find(|row| row.side == side)
+                    .or_else(|| at_time.first().filter(|row| row.time == time))
+                    .ok_or_else(|| invalid("requested root-capable observation was not produced"))?
+            };
+            let time = row.time;
             selected.push(qspquest_core::Sample {
                 time,
                 side: side.into(),
@@ -1577,7 +1793,7 @@ impl BoundDocument {
             ));
         }
         for row in &mut rows {
-            row.values = self.outputs(row.time, &row.values)?;
+            row.values = self.driver_outputs(row.time, &row.values, None)?;
         }
         Ok(rows)
     }
@@ -1599,6 +1815,17 @@ impl BoundDocument {
         selected: Option<&[usize]>,
     ) -> Result<Vec<f64>, Error> {
         self.check_state(time, state)?;
+        self.driver_outputs(time, state, selected)
+    }
+    /// Outputs for a state the event driver has already checked. Integrated
+    /// states may lie within the solver's absolute tolerance below zero, so
+    /// the strict check for supplied states is not repeated here.
+    fn driver_outputs(
+        &self,
+        time: f64,
+        state: &[f64],
+        selected: Option<&[usize]>,
+    ) -> Result<Vec<f64>, Error> {
         if state.len() != self.compiled.state_count
             || !time.is_finite()
             || state.iter().any(|v| !v.is_finite())
@@ -1641,7 +1868,67 @@ impl BoundDocument {
             .collect()
     }
 }
+impl BoundDocument {
+    /// Declared nonnegative states must be finite and at least `-tolerance`.
+    /// The tolerance is zero except for states produced by numerical
+    /// integration, where it is the absolute tolerance of that solve.
+    fn check_nonnegative(
+        &self,
+        time: f64,
+        state: &[f64],
+        absolute_tolerances: Option<&[f64]>,
+    ) -> Result<(), Error> {
+        if state.len() != self.compiled.state_count {
+            return Err(invalid("state vector size mismatch"));
+        }
+        if let Some(tolerances) = absolute_tolerances {
+            crate::validate_invariant_tolerances(tolerances, state.len())?;
+        }
+        for &index in &self.compiled.nonnegative_states {
+            let tolerance = absolute_tolerances.map_or(0.0, |t| t[index]);
+            if !state[index].is_finite() || state[index] < -tolerance {
+                let name = &self.compiled.state_names[index];
+                let message = if tolerance > 0.0 {
+                    format!(
+                        "nonnegative invariant failed for {name}: {} is below the absolute tolerance {tolerance}",
+                        state[index]
+                    )
+                } else {
+                    format!("nonnegative invariant failed for {name}: {}", state[index])
+                };
+                let mut error = Error::new(ErrorCode::Invariant, message);
+                error.time = Some(time);
+                error.expression = Some(format!("invariants.nonnegative.{name}"));
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
 impl Model for BoundDocument {
+    fn root_count(&self) -> usize {
+        self.compiled.root_events.len()
+    }
+    fn root_direction(&self, index: usize) -> RootDirection {
+        self.root_event_direction(index)
+    }
+    fn root_values(
+        &self,
+        time: f64,
+        state: &[f64],
+        fired: &[bool],
+        values: &mut [f64],
+    ) -> Result<(), Error> {
+        self.evaluate_roots(time, state, fired, values)
+    }
+    fn trigger_root(
+        &self,
+        index: usize,
+        time: f64,
+        state: &mut [f64],
+    ) -> Result<Option<usize>, Error> {
+        self.apply_root_event(index, time, state)
+    }
     fn jacobian_sparsity(&self) -> Option<Vec<(usize, usize)>> {
         self.problem.jacobian_sparsity()
     }
@@ -1671,22 +1958,16 @@ impl Model for BoundDocument {
     }
 
     fn check_state(&self, time: f64, state: &[f64]) -> Result<(), Error> {
-        if state.len() != self.compiled.state_count {
-            return Err(invalid("state vector size mismatch"));
-        }
-        for &index in &self.compiled.nonnegative_states {
-            if !state[index].is_finite() || state[index] < 0.0 {
-                let name = &self.compiled.state_names[index];
-                let mut error = Error::new(
-                    ErrorCode::Invariant,
-                    format!("nonnegative invariant failed for {name}: {}", state[index]),
-                );
-                error.time = Some(time);
-                error.expression = Some(format!("invariants.nonnegative.{name}"));
-                return Err(error);
-            }
-        }
-        Ok(())
+        self.check_nonnegative(time, state, None)
+    }
+
+    fn check_integrated_state(
+        &self,
+        time: f64,
+        state: &[f64],
+        absolute_tolerances: &[f64],
+    ) -> Result<(), Error> {
+        self.check_nonnegative(time, state, Some(absolute_tolerances))
     }
 
     fn validate(&self) -> Result<(), Error> {
