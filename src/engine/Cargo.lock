@@ -182,8 +182,8 @@ checksum = "930c7171c8df9fb1782bdf9b918ed9ed2d33d1d22300abb754f9085bc48bf8e8"
 
 [[package]]
 name = "diffsol"
-version = "0.18.0"
-source = "git+https://github.com/martinjrobins/diffsol?rev=883d9a09238c2e0b465f0f1549c462b8c38ea1b2#883d9a09238c2e0b465f0f1549c462b8c38ea1b2"
+version = "0.20.3"
+source = "git+https://github.com/martinjrobins/diffsol?rev=bd68ce5b42a1178307425849548ec17704f7d524#bd68ce5b42a1178307425849548ec17704f7d524"
 dependencies = [
  "diffsol-la",
  "diffsol-nl",
@@ -197,8 +197,8 @@ dependencies = [
 
 [[package]]
 name = "diffsol-la"
-version = "0.3.0"
-source = "git+https://github.com/martinjrobins/diffsol?rev=883d9a09238c2e0b465f0f1549c462b8c38ea1b2#883d9a09238c2e0b465f0f1549c462b8c38ea1b2"
+version = "0.3.1"
+source = "git+https://github.com/martinjrobins/diffsol?rev=bd68ce5b42a1178307425849548ec17704f7d524#bd68ce5b42a1178307425849548ec17704f7d524"
 dependencies = [
  "faer",
  "faer-traits",
@@ -209,8 +209,8 @@ dependencies = [
 
 [[package]]
 name = "diffsol-nl"
-version = "0.3.0"
-source = "git+https://github.com/martinjrobins/diffsol?rev=883d9a09238c2e0b465f0f1549c462b8c38ea1b2#883d9a09238c2e0b465f0f1549c462b8c38ea1b2"
+version = "0.4.0"
+source = "git+https://github.com/martinjrobins/diffsol?rev=bd68ce5b42a1178307425849548ec17704f7d524#bd68ce5b42a1178307425849548ec17704f7d524"
 dependencies = [
  "diffsol-la",
  "log",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "qspquest-core"
-version = "0.2.1"
+version = "0.4.0"
 dependencies = [
  "schemars",
  "serde",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "qspquest-modeling"
-version = "0.2.1"
+version = "0.4.0"
 dependencies = [
  "diffsol",
  "libm",
@@ -1006,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "qspquest-r"
-version = "0.2.1"
+version = "0.4.0"
 dependencies = [
  "extendr-api",
  "qspquest-core",
@@ -1212,9 +1212,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

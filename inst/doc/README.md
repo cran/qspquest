@@ -2,9 +2,9 @@
 
 This tutorial simulates first-order decay with explicit units and fits synthetic
 count data. It uses no network service or model-library download. For a dose,
-CSV-based fit and observed-versus-predicted plot, open the HTML tutorial installed
-with the package using
-`RShowDoc("dose-simulation-and-fitting", type = "html", package = "qspquest")`.
+CSV-based fit and observed-versus-predicted plot, open the installed HTML
+tutorial using
+`utils::browseURL(system.file("doc", "dose-simulation-and-fitting.html", package = "qspquest"))`.
 
 This source package supports Linux and macOS. For source installation, install
 R, its compatible C compiler, Cargo and rustc 1.89 or newer. The offline CRAN
@@ -12,14 +12,14 @@ archive bundles the locked Rust dependencies and compiles them with at most two
 jobs. Install `jsonlite` 2.0.0 or newer to preserve numeric request precision.
 
 If you need to install this version, run the following from the directory
-containing `qspquest_0.1.2.tar.gz`.
+containing `qspquest_0.2.2.tar.gz`.
 
 ```r
 install.packages("jsonlite", repos = "https://cloud.r-project.org")
-install.packages("qspquest_0.1.2.tar.gz", repos = NULL, type = "source")
+install.packages("qspquest_0.2.2.tar.gz", repos = NULL, type = "source")
 ```
 
-With QSPQuest 0.1.2 installed, run:
+With QSPQuest 0.2.2 installed, run:
 
 ```r
 library(qspquest)

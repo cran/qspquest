@@ -4,7 +4,8 @@ test_that("the installed quickstart runs", {
   expect_no_error(source(quickstart, local = new.env()))
 })
 
-# The same synthetic data as the CSV tutorial is available in a checkout install.
+# The same synthetic data as the CSV vignette, built here so the test also runs
+# from a checkout installation, which does not install the vignette script.
 test_that("fit replay reports residuals in the prediction unit", {
   q <- function(value, unit) list(value = value, unit = unit)
   model <- compile_model(paste(
@@ -49,15 +50,4 @@ test_that("population and individual predictions use their respective units", {
   fitted$result$population$fitted_observations[[1]]$value$unit <- "h"
   frame <- population_fit_observation_data_frame(fitted)
   expect_true(all(is.na(c(frame$RESID, frame$IRES))))
-})
-test_that("the installed CSV tutorial script runs", {
-  example <- system.file("doc", "dose-simulation-and-fitting.R", package = "qspquest")
-  skip_if_not(nzchar(example), "The script is generated when the source archive is built.")
-  guide <- system.file("doc", "dose-simulation-and-fitting.html", package = "qspquest")
-  expect_true(nzchar(guide))
-  grDevices::pdf(NULL)
-  tryCatch(
-    expect_no_error(sys.source(example, envir = new.env())),
-    finally = grDevices::dev.off()
-  )
 })

@@ -1,7 +1,7 @@
 Package: qspquest
 Type: Package
 Title: Pharmacology Model Simulation and Bounded Estimation
-Version: 0.1.2
+Version: 0.2.2
 Authors@R: c(person("Vivek", "Kohar", role = c("aut", "cre"),
     email = "vivek.kohar@unibiointelligence.com"),
     person("UniBio Intelligence", role = c("cph", "fnd")),
@@ -37,11 +37,11 @@ NeedsCompilation: yes
 Copyright: UniBio Intelligence; authors and copyright holders of the
         bundled Rust crates, listed in inst/COPYRIGHTS.
 OS_type: unix
-Packaged: 2026-12-08 14:32:20 UTC; vivek
+Packaged: 2026-12-21 17:45:47 UTC; 
 Author: Vivek Kohar [aut, cre],
   UniBio Intelligence [cph, fnd],
   Authors of the dependency Rust crates [ctb, cph] (see inst/COPYRIGHTS
     and inst/THIRD-PARTY-NOTICES.txt)
 Maintainer: Vivek Kohar <vivek.kohar@unibiointelligence.com>
 Repository: CRAN
-Date/Publication: 2026-12-08 20:00:11 UTC
+Date/Publication: 2026-12-21 18:30:02 UTC

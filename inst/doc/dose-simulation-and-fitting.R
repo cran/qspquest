@@ -74,9 +74,13 @@ stopifnot(isTRUE(all.equal(predictions$SOURCE_ROW, 2:7)),
           all(is.finite(predictions$RESID)))
 predictions[c("ID", "SOURCE_ROW", "TIME", "DV", "PRED", "RESID")]
 
+# Outside an interactive session, draw to a null device so no file is written.
+if (!interactive()) pdf(NULL)
 limits <- range(c(predictions$PRED, predictions$DV))
 plot(predictions$PRED, predictions$DV, pch = 19, asp = 1,
      xlim = limits, ylim = limits,
      xlab = "Predicted concentration (mg/L)",
      ylab = "Observed concentration (mg/L)")
 abline(0, 1, lty = 2)
+if (!interactive()) invisible(dev.off())
+

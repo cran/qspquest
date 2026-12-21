@@ -109,17 +109,17 @@ Authors: Andrew Hickman <andrew.hickman1@sky.com>; Zakarum <zaq.dev@icloud.com>
 Copyright: Andrew Hickman
 License: MIT/Apache-2.0
 
-diffsol 0.18.0
+diffsol 0.20.3
 Authors: Martin Robinson <martinjrobins@gmail.com>
 Copyright: Martin Robinson
 License: MIT
 
-diffsol-la 0.3.0
+diffsol-la 0.3.1
 Authors: Martin Robinson <martinjrobins@gmail.com>
 Copyright: Martin Robinson
 License: MIT
 
-diffsol-nl 0.3.0
+diffsol-nl 0.4.0
 Authors: Martin Robinson <martinjrobins@gmail.com>
 Copyright: Martin Robinson
 License: MIT
@@ -127,6 +127,11 @@ License: MIT
 digest 0.10.7
 Authors: RustCrypto Developers
 Copyright: Artyom Pavlov
+License: MIT OR Apache-2.0
+
+dyn-clone 1.0.20
+Authors: David Tolnay <dtolnay@gmail.com>
+Copyright: David Tolnay
 License: MIT OR Apache-2.0
 
 dyn-stack 0.13.2
@@ -186,27 +191,27 @@ License: Apache-2.0 OR MIT
 
 extendr-api 0.9.0
 Authors: not declared in Cargo metadata
-Copyright: The extendr-api contributors (https://github.com/extendr/extendr)
+Copyright: The Extendr contributors (See CONTRIBUTORS.md)
 License: MIT
 
 extendr-ffi 0.9.0
 Authors: not declared in Cargo metadata
-Copyright: The extendr-ffi contributors (https://github.com/extendr/extendr)
+Copyright: The Extendr contributors (See CONTRIBUTORS.md)
 License: MIT
 
 extendr-macros 0.9.0
 Authors: not declared in Cargo metadata
-Copyright: The extendr-macros contributors (https://github.com/extendr/extendr)
+Copyright: The Extendr contributors (See CONTRIBUTORS.md)
 License: MIT
 
 faer 0.24.4
 Authors: sarah quiñones <sarah@veganb.tw>
-Copyright: The University of Tennessee and The University; The University of California Berkeley. All; The University of Colorado Denver.  All rights
+Copyright: The University of Tennessee and The University of Tennessee Research Foundation; The University of California Berkeley; The University of Colorado Denver; Timothy A. Davis, Patrick R. Amestoy, and Iain S. Duff; Timothy A. Davis; sarah quiñones el kazdadi
 License: MIT
 
 faer-traits 0.24.0
 Authors: sarah quiñones <sarah@veganb.tw>
-Copyright: sarah quiñones
+Copyright: sarah quiñones el kazdadi
 License: MIT
 
 find-msvc-tools 0.1.14
@@ -346,7 +351,7 @@ License: MIT OR Apache-2.0
 
 libm 0.2.16
 Authors: Alex Crichton <alex@alexcrichton.com>; Amanieu d'Antras <amanieu@gmail.com>; Jorge Aparicio <japaricious@gmail.com>; Trevor Gross <tg@trevorgross.com>
-Copyright: Jorge Aparicio; Rich Felker, et al; Sun Microsystems or; David Schultz or; Steven G. Kargl or; Bruce D. Evans or; Stephen L. Moshier or; Arm Limited; notices are retained in src/* files where relevant
+Copyright: Jorge Aparicio; Rich Felker, et al; Sun Microsystems; David Schultz; Steven G. Kargl; Bruce D. Evans; Stephen L. Moshier; Arm Limited
 License: MIT
 
 log 0.4.34
@@ -386,37 +391,37 @@ License: Apache-2.0
 
 nano-gemm 0.2.2
 Authors: not declared in Cargo metadata
-Copyright: The nano-gemm contributors (https://github.com/sarah-ek/nano-gemm/)
+Copyright: sarah el kazdadi
 License: MIT
 
 nano-gemm-c32 0.2.1
 Authors: sarah <>
-Copyright: sarah
+Copyright: sarah el kazdadi
 License: MIT
 
 nano-gemm-c64 0.2.1
 Authors: sarah <>
-Copyright: sarah
+Copyright: sarah el kazdadi
 License: MIT
 
 nano-gemm-codegen 0.2.1
 Authors: sarah <>
-Copyright: sarah
+Copyright: sarah el kazdadi
 License: MIT
 
 nano-gemm-core 0.2.1
 Authors: sarah <>
-Copyright: sarah
+Copyright: sarah el kazdadi
 License: MIT
 
 nano-gemm-f32 0.2.1
 Authors: sarah <>
-Copyright: sarah
+Copyright: sarah el kazdadi
 License: MIT
 
 nano-gemm-f64 0.2.1
 Authors: sarah <>
-Copyright: sarah
+Copyright: sarah el kazdadi
 License: MIT
 
 nu-ansi-term 0.50.3
@@ -491,7 +496,7 @@ License: MIT
 
 pulp-wasm-simd-flag 0.1.1
 Authors: sarah quiñones <sarah@veganb.tw>
-Copyright: sarah quiñones
+Copyright: sarah
 License: MIT
 
 qd 0.8.0
@@ -564,6 +569,16 @@ Authors: Andrew Gallant <jamslam@gmail.com>
 Copyright: Andrew Gallant
 License: Unlicense/MIT
 
+schemars 0.8.22
+Authors: Graham Esau <gesau@hotmail.co.uk>
+Copyright: Graham Esau
+License: MIT
+
+schemars_derive 0.8.22
+Authors: Graham Esau <gesau@hotmail.co.uk>
+Copyright: Graham Esau
+License: MIT
+
 scoped-tls 1.0.1
 Authors: Alex Crichton <alex@alexcrichton.com>
 Copyright: Alex Crichton
@@ -589,14 +604,19 @@ Authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmai
 Copyright: Erick Tryzelaar; David Tolnay
 License: MIT OR Apache-2.0
 
+serde_derive_internals 0.29.1
+Authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
+Copyright: Erick Tryzelaar; David Tolnay
+License: MIT OR Apache-2.0
+
 serde_jcs 0.2.0
 Authors: l1h3r <5410284+l1h3r@users.noreply.github.com>
 Copyright: l1h3r
 License: MIT OR Apache-2.0
 
-serde_json 1.0.151
-Authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>; David Tolnay <dtolnay@gmail.com>
-Copyright: Erick Tryzelaar; David Tolnay
+serde_json 1.0.157
+Authors: not declared in Cargo metadata
+Copyright: The serde_json contributors (https://github.com/serde-rs/json)
 License: MIT OR Apache-2.0
 
 sha2 0.10.9
@@ -706,7 +726,7 @@ License: (MIT OR Apache-2.0) AND Unicode-3.0
 
 valuable 0.1.1
 Authors: not declared in Cargo metadata
-Copyright: The valuable contributors (https://github.com/tokio-rs/valuable)
+Copyright: Valuable Contributors
 License: MIT
 
 version_check 0.9.5
